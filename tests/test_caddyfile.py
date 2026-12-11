@@ -13,6 +13,11 @@ def test_caddyfile_security_configuration() -> None:
     # Reverse proxy intact
     assert "reverse_proxy 127.0.0.1:8000" in content
 
+    # Internal Docker Telegram IPv6 proxy
+    assert "http://:18443" in content
+    assert "remote_ip 127.0.0.0/8 172.16.0.0/12" in content
+    assert "respond @external 403" in content
+
     # Request body limit
     assert "request_body" in content
     assert "max_size 15MB" in content

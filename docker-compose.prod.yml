@@ -13,6 +13,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -35,6 +38,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - autopost_uploads:/app/uploads/autoposts
     depends_on:
@@ -54,6 +60,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - postgres
       - redis
@@ -71,6 +80,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - postgres
       - redis
@@ -88,6 +100,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - postgres
       - redis
@@ -105,6 +120,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://funnelhub:${POSTGRES_PASSWORD:-funnelhub}@postgres:5432/funnelhub}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PUBLIC_BASE_URL: https://bot.aisukam.ru
+      TELEGRAM_API_BASE_URL: ${DOCKER_TELEGRAM_API_BASE_URL:-http://host.docker.internal:18443}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - postgres
       - redis

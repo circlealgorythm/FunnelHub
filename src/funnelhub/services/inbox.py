@@ -101,6 +101,25 @@ class InboxConversationDetail:
     reply_channels: list[InboxReplyChannelOption]
 
 
+async def has_inbound_message(
+    session: AsyncSession,
+    *,
+    channel: str,
+    external_message_id: str,
+) -> bool:
+    """Return True if an inbound message with this external ID is already recorded."""
+    existing_id = await session.scalar(
+        select(Message.id)
+        .where(
+            Message.channel == channel,
+            Message.direction == "inbound",
+            Message.external_message_id == external_message_id,
+        )
+        .limit(1)
+    )
+    return existing_id is not None
+
+
 async def record_inbound_messenger_message(
     session: AsyncSession,
     *,

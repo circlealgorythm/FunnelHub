@@ -37,3 +37,18 @@ bot.aisukam.ru {
 		lb_try_interval 250ms
 	}
 }
+
+# Локальный IPv6-шлюз для Docker-контейнеров к Telegram API через Cloudflare Worker
+# (на VPS Simplecloud IPv4 TLS к *.workers.dev блокируется ТСПУ, IPv6 работает штатно).
+http://:18443 {
+	@external not remote_ip 127.0.0.0/8 172.16.0.0/12
+	respond @external 403
+
+	reverse_proxy https://lingering-forest-a1b9.circlealgorythm.workers.dev {
+		header_up Host lingering-forest-a1b9.circlealgorythm.workers.dev
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 95s
+		}
+	}
+}

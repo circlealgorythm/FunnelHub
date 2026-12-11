@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     Header,
     HTTPException,
@@ -478,6 +479,7 @@ async def unisender_go_email_webhook(
 @router.post("/vk", status_code=status.HTTP_200_OK)
 async def vk_callback_webhook(
     event: VkCallbackEvent,
+    background_tasks: BackgroundTasks,
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
@@ -511,6 +513,7 @@ async def vk_callback_webhook(
                     session=session,
                     settings=settings,
                     event=event_payload,
+                    background_tasks=background_tasks,
                 )
         except ValueError:
             await session.rollback()
@@ -525,6 +528,7 @@ async def vk_callback_webhook(
 @router.post("/most-vk", status_code=status.HTTP_200_OK)
 async def most_vk_callback_webhook(
     event: VkCallbackEvent,
+    background_tasks: BackgroundTasks,
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
@@ -564,6 +568,7 @@ async def most_vk_callback_webhook(
                     session=session,
                     settings=settings,
                     event=event_payload,
+                    background_tasks=background_tasks,
                 )
         except ValueError:
             await session.rollback()

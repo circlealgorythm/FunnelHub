@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from fastapi import BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from funnelhub.config import Settings
@@ -14,15 +15,13 @@ from funnelhub.services.funnel_autostart import restart_funnel_for_lead
 from funnelhub.services.funnel_engine import run_due_funnel_step
 from funnelhub.services.funnel_runner import MessengerFunnelStepSender
 from funnelhub.services.inbox import (
+    has_inbound_message,
     mark_conversation_auto_handled,
     record_inbound_messenger_message,
 )
-from funnelhub.services.inbox_notifications import (
-    notify_admin_about_inbound_message,
-    notify_admin_about_unbound_messenger_message,
-)
 from funnelhub.services.vk_messaging import HttpVkMessageClient, unsubscribe_vk_identity
 from funnelhub.vk_bot import (
+    _dispatch_vk_admin_notification,
     extract_vk_message,
     extract_vk_message_id,
     extract_vk_start_token,
@@ -38,6 +37,8 @@ async def handle_most_vk_message_new(
     session: AsyncSession,
     settings: Settings,
     event: dict[str, Any],
+    *,
+    background_tasks: BackgroundTasks | None = None,
 ) -> str:
     message = extract_vk_message(event)
     external_user_id = extract_vk_user_id(message)
@@ -58,61 +59,55 @@ async def handle_most_vk_message_new(
         )
         return "ok"
 
+    external_message_id = extract_vk_message_id(message)
+    if (
+        external_message_id is not None
+        and external_message_id != "0"
+        and await has_inbound_message(
+            session=session,
+            channel=MOST_VK_CHANNEL,
+            external_message_id=external_message_id,
+        )
+    ):
+        return "ok"
+
     inbound_message = await record_inbound_messenger_message(
         session=session,
         channel=MOST_VK_CHANNEL,
         external_user_id=external_user_id,
         body=text,
-        external_message_id=extract_vk_message_id(message),
+        external_message_id=external_message_id,
         metadata={"source": "most_vk_message_new"},
     )
-    if not settings.most_vk_group_access_token:
-        if inbound_message is not None:
-            await notify_admin_about_inbound_message(
+    if settings.most_vk_group_access_token:
+        sender = build_sender(session, settings)
+        handled = await handle_button(
+            session=session,
+            settings=settings,
+            user_id=external_user_id,
+            value=text,
+            sender=sender,
+            channel=MOST_VK_CHANNEL,
+            funnel_key=MOST_VK_FUNNEL_KEY,
+        )
+        if handled:
+            await mark_conversation_auto_handled(
                 session=session,
-                settings=settings,
-                message=inbound_message,
-            )
-        else:
-            await notify_admin_about_unbound_messenger_message(
-                settings=settings,
                 channel=MOST_VK_CHANNEL,
                 external_user_id=external_user_id,
-                body=text,
             )
-        return "ok"
 
-    sender = build_sender(session, settings)
-    handled = await handle_button(
-        session=session,
-        settings=settings,
-        user_id=external_user_id,
-        value=text,
-        sender=sender,
-        channel=MOST_VK_CHANNEL,
-        funnel_key=MOST_VK_FUNNEL_KEY,
-    )
-    if handled:
-        await mark_conversation_auto_handled(
-            session=session,
-            channel=MOST_VK_CHANNEL,
-            external_user_id=external_user_id,
-        )
     # Уведомление оператору — в том числе об авто-обработанных ответах
     # кнопок: оператор отслеживает выбор лидов в @leadsaisubot.
-    if inbound_message is not None:
-        await notify_admin_about_inbound_message(
-            session=session,
-            settings=settings,
-            message=inbound_message,
-        )
-    else:
-        await notify_admin_about_unbound_messenger_message(
-            settings=settings,
-            channel=MOST_VK_CHANNEL,
-            external_user_id=external_user_id,
-            body=text,
-        )
+    await _dispatch_vk_admin_notification(
+        session=session,
+        settings=settings,
+        channel=MOST_VK_CHANNEL,
+        external_user_id=external_user_id,
+        text=text,
+        inbound_message=inbound_message,
+        background_tasks=background_tasks,
+    )
     return "ok"
 
 

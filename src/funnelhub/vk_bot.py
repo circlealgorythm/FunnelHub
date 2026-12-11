@@ -3,21 +3,28 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from fastapi import BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from funnelhub.config import Settings
+from funnelhub.db.models import Message
 from funnelhub.services.bot_linking import link_messenger_identity
 from funnelhub.services.funnel_answers import handle_funnel_text_reply
 from funnelhub.services.funnel_autostart import restart_default_funnel_for_lead
 from funnelhub.services.funnel_engine import load_funnel_definition, run_due_funnel_step
 from funnelhub.services.funnel_runner import MessengerFunnelStepSender
 from funnelhub.services.inbox import (
+    has_inbound_message,
     mark_conversation_auto_handled,
     record_inbound_messenger_message,
 )
 from funnelhub.services.inbox_notifications import (
+    build_admin_notification_text,
+    build_unbound_notification_text,
+    is_inbox_notification_configured,
     notify_admin_about_inbound_message,
     notify_admin_about_unbound_messenger_message,
+    send_admin_notification_text,
 )
 from funnelhub.services.vk_messaging import HttpVkMessageClient, unsubscribe_vk_identity
 
@@ -26,6 +33,8 @@ async def handle_vk_message_new(
     session: AsyncSession,
     settings: Settings,
     event: dict[str, Any],
+    *,
+    background_tasks: BackgroundTasks | None = None,
 ) -> str:
     message = extract_vk_message(event)
     external_user_id = extract_vk_user_id(message)
@@ -37,12 +46,24 @@ async def handle_vk_message_new(
 
     token = extract_vk_start_token(message)
     if token is None:
+        external_message_id = extract_vk_message_id(message)
+        if (
+            external_message_id is not None
+            and external_message_id != "0"
+            and await has_inbound_message(
+                session=session,
+                channel="vk",
+                external_message_id=external_message_id,
+            )
+        ):
+            return "ok"
+
         inbound_message = await record_inbound_messenger_message(
             session=session,
             channel="vk",
             external_user_id=external_user_id,
             body=text,
-            external_message_id=extract_vk_message_id(message),
+            external_message_id=external_message_id,
             metadata={"source": "vk_message_new"},
         )
         if settings.vk_group_access_token:
@@ -70,29 +91,18 @@ async def handle_vk_message_new(
                     channel="vk",
                     external_user_id=external_user_id,
                 )
-            # Уведомление оператору — в том числе об авто-обработанных ответах
-            # кнопок: оператор отслеживает выбор лидов в @leadsaisubot.
-            if inbound_message is not None:
-                await notify_admin_about_inbound_message(
-                    session=session,
-                    settings=settings,
-                    message=inbound_message,
-                )
-        elif inbound_message is not None:
-            await notify_admin_about_inbound_message(
-                session=session,
-                settings=settings,
-                message=inbound_message,
-            )
-        if inbound_message is None:
-            # Пользователь пишет в VK-группу напрямую, до привязки аккаунта:
-            # диалога в Inbox нет, но оператор должен увидеть обращение.
-            await notify_admin_about_unbound_messenger_message(
-                settings=settings,
-                channel="vk",
-                external_user_id=external_user_id,
-                body=text,
-            )
+
+        # Уведомление оператору — в том числе об авто-обработанных ответах
+        # кнопок: оператор отслеживает выбор лидов в @leadsaisubot.
+        await _dispatch_vk_admin_notification(
+            session=session,
+            settings=settings,
+            channel="vk",
+            external_user_id=external_user_id,
+            text=text,
+            inbound_message=inbound_message,
+            background_tasks=background_tasks,
+        )
         if inbound_message is not None:
             await session.flush()
         return "ok"
@@ -105,6 +115,58 @@ async def handle_vk_message_new(
         raw_profile=message,
     )
     return "ok"
+
+
+async def _dispatch_vk_admin_notification(
+    *,
+    session: AsyncSession,
+    settings: Settings,
+    channel: str,
+    external_user_id: str,
+    text: str,
+    inbound_message: Message | None,
+    background_tasks: BackgroundTasks | None,
+) -> None:
+    if background_tasks is not None:
+        if not is_inbox_notification_configured(settings):
+            return
+        if inbound_message is not None:
+            notification_text = await build_admin_notification_text(
+                session, settings=settings, message=inbound_message
+            )
+            background_tasks.add_task(
+                send_admin_notification_text,
+                settings=settings,
+                text=notification_text,
+            )
+            return
+        notification_text = build_unbound_notification_text(
+            channel=channel,
+            external_user_id=external_user_id,
+            body=text,
+        )
+        background_tasks.add_task(
+            send_admin_notification_text,
+            settings=settings,
+            text=notification_text,
+            log_context="unbound-user Telegram notification",
+        )
+        return
+
+    if inbound_message is not None:
+        await notify_admin_about_inbound_message(
+            session=session,
+            settings=settings,
+            message=inbound_message,
+        )
+        return
+
+    await notify_admin_about_unbound_messenger_message(
+        settings=settings,
+        channel=channel,
+        external_user_id=external_user_id,
+        body=text,
+    )
 
 
 async def handle_vk_message_allow(

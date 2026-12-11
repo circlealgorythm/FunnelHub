@@ -12,6 +12,12 @@
 
 ## Сессионный журнал подпроекта
 
+### Сессия: 2026-12-11 | Восстановление всех 3 Telegram-ботов через IPv6-шлюз Caddy, защита VK Callback от дублей и мониторинг Telegram API (STD-FUNNEL-011)
+  1. **Диагностика всех ботов и сервисов (`85.143.175.148`):** выявлена причина остановки уведомлений `@leadsaisubot` и циклов `Failed to fetch updates` у `@vedicschool_aisu_bot` и `@most_cannostei_bot` с 2026-12-07 — ТСПУ дропал IPv4 TLS к `lingering-forest-a1b9.circlealgorythm.workers.dev`, в то время как IPv6 хоста отвечал `HTTP/2 200`; из-за 90-секундных таймаутов внутри `/webhooks/vk` ретраи VK создали `70` записей из `12` уникальных сообщений.
+  2. **Локальный IPv6-шлюз Caddy и Docker Compose:** в `Caddyfile` добавлен внутренний блок `http://:18443` (`remote_ip 127.0.0.0/8 172.16.0.0/12`, UFW rule `from 172.16.0.0/12`), в `docker-compose.prod.yml` для 6 сервисов прописаны `extra_hosts` (`host.docker.internal:host-gateway`) и `TELEGRAM_API_BASE_URL` на `http://host.docker.internal:18443` без изменения хостового `.env`; дополнен `tests/test_caddyfile.py`.
+  3. **Неблокирующий VK Callback и дедуп входящих:** добавлены `INBOX_NOTIFY_REQUEST_TIMEOUT=15.0` (`config.py`, `telegram_messaging.py`), `send_admin_notification_text` (`inbox_notifications.py`), `has_inbound_message` (`inbox.py`), а также асинхронная отправка через `BackgroundTasks` и дедуп по `external_message_id` в `vk_bot.py`, `most_vk_bot.py` и `api/webhooks.py`; добавлены тесты в `tests/test_vk_bot.py` и `tests/test_inbox_notifications.py`.
+  4. **Мониторинг и боевой деплой (Evidence):** в `scripts/health-monitor.py` добавлена проверка `getMe` изнутри `funnelhub-app-1` (обновлён на VPS с `chmod 700`). Выполнены `verify.ps1 -Subproject funnel-hub` (`ruff` OK, `mypy` 54 files OK, 23 passed), `pytest tests/test_vk_bot.py` (`9 passed`), `deploy_files.py` (exit 0), `caddy validate` OK, `getMe ok=True` из всех 3 контейнеров для всех 3 ботов, тестовая отправка в `@leadsaisubot` (`ok=True`), `health-monitor.py` (`Проблем: 0`), порт `18443` закрыт снаружи (UFW timeout), `GET https://bot.aisukam.ru/inbox/` → `HTTP 200`.
+
 ### Сессия: 2026-11-18 | Прогрессивное раскрытие памяти (тонкий AGENTS.md + lessons-local.md), ротация progress.md и архивация легаси Harness v1 (STD-033)
   1. **Progressive Disclosure (`AGENTS.md` + `docs/lessons-local.md`):** операционный роутер `AGENTS.md` сжат с `427` до `74` строк (`~27.1k -> ~3.0k` токенов); все локальные стандарты и SOP (`SOP-BACKUP-001`, `STD-DATA-*`, `STD-FUNNEL-*`, `STD-UI-*`, `STD-EMAIL-*`) с полными `Cue` и `Evidence` вынесены в On-Demand реестр `docs/lessons-local.md` (`360` строк, индексируется `query-harness.ps1`).
   2. **Ротация журнала и уборка легаси:** `progress.md` нормализован по секциям `### Сессия:` и сжат через исправленный `archive-docs.ps1` (`353 -> 84` строки до записи сессии, история сохранена в `archive/`); устаревшие файлы Harness v1 (`feature_list.json`, `session-handoff.md`) перемещены в `archive/legacy-v1/`; 4 ручных `.dump`-архива БД перенесены с побайтовой проверкой в `backups/manual-dumps/`.
@@ -89,3 +95,5 @@
 - **2026-11-18 02:19** | ops(funnel-hub): merge 8 duplicate lead pairs (801->793) and verify 0 email/phone duplicates
 
 - **2026-11-18 03:59** | docs(funnel-hub): progressive disclosure router split (AGENTS.md -> docs/lessons-local.md), progress rotation and v1 archive (STD-033)
+
+- **2026-12-11 16:01** | fix(funnel-hub): restore Telegram bots via Caddy IPv6 proxy, deduplicate VK callbacks, monitor container TG API (STD-FUNNEL-011)

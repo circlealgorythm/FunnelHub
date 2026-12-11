@@ -71,6 +71,29 @@ def check(env: dict[str, str]) -> list[str]:
                 'import os,redis; assert redis.Redis.from_url(os.environ["REDIS_URL"]).ping()',
             ],
         ),
+        (
+            "Telegram API (из контейнера)",
+            [
+                "docker",
+                "exec",
+                "funnelhub-app-1",
+                "python",
+                "-c",
+                (
+                    "import json,os,urllib.parse,urllib.request; "
+                    "base=os.environ.get("
+                    "'TELEGRAM_API_BASE_URL','https://api.telegram.org').rstrip('/'); "
+                    "tok=os.environ['INBOX_NOTIFY_TELEGRAM_BOT_TOKEN']; "
+                    "sec=os.environ.get('TELEGRAM_PROXY_SECRET',''); "
+                    "q=('?'+urllib.parse.urlencode({'proxy_secret':sec})) if sec else ''; "
+                    "url=f'{base}/bot{tok}/getMe{q}'; "
+                    "hdr={'User-Agent':'Python/3.12 aiohttp/3.10'}; "
+                    "req=urllib.request.Request(url,headers=hdr); "
+                    "data=json.load(urllib.request.urlopen(req,timeout=15)); "
+                    "assert data.get('ok') is True"
+                ),
+            ],
+        ),
     ):
         try:
             result = subprocess.run(command, capture_output=True, timeout=15, check=False)

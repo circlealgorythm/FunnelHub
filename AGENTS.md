@@ -44,7 +44,7 @@
    - Порты `5432` (PostgreSQL) и `6379` (Redis) **никогда не публикуются** в `ports` `docker-compose.prod.yml` (`STD-002`); том `postgres_data` неприкосновенен.
    - Не ломать контракты вебхуков GetCourse (`/webhooks/getcourse`), форм сайтов и фоновых задач (`TASK_GETCOURSE_*`, `TASK_LEAD_APPLICATION_NOTIFICATION`).
 2. **Боты Telegram/VK и сетевой прокси:**
-   - Любой `aiogram.Bot` (основная воронка и «Мост ценностей») создаётся **строго через фабрику** `create_telegram_bot(token, settings)` с Cloudflare Worker proxy (`STD-FUNNEL-004`, `STD-FUNNEL-006`). Прямой `Bot(token=...)` запрещён; контракт таймаутов: `TELEGRAM_REQUEST_TIMEOUT` (90с) > `TELEGRAM_POLLING_TIMEOUT` (30с).
+   - Любой `aiogram.Bot` (основная воронка и «Мост ценностей») создаётся **строго через фабрику** `create_telegram_bot(token, settings)` с Cloudflare Worker proxy (`STD-FUNNEL-004`, `STD-FUNNEL-006`). Прямой `Bot(token=...)` запрещён; контракт таймаутов: `TELEGRAM_REQUEST_TIMEOUT` (90с) > `TELEGRAM_POLLING_TIMEOUT` (30с). В Docker контейнеры ходят через локальный IPv6-шлюз Caddy `:18443` (`host.docker.internal:18443`, `INBOX_NOTIFY_REQUEST_TIMEOUT=15s`), VK Callback отправляет уведомления через `BackgroundTasks` с дедупом по `external_message_id` (`STD-FUNNEL-011`).
    - Отсутствие подписанной identity в шаге воронки вызывает `MessengerIdentityNotSubscribedError` ➔ graceful skip без ERROR-спама (`STD-FUNNEL-006`).
    - Секрет и код подтверждения VK брать строго из админки группы; при ручной проверке сверять длины; безопасный зонд — `text: "/stop"` (`STD-FUNNEL-007`). Автостарт VK физически возможен только по `message_allow` / `message_new` (`STD-FUNNEL-003`).
 3. **Безопасность периметра и рассылок:**

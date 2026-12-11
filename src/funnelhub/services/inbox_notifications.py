@@ -25,6 +25,44 @@ class TelegramNotificationClient(Protocol):
     ) -> Any: ...
 
 
+async def send_admin_notification_text(
+    *,
+    settings: Settings,
+    text: str,
+    client: TelegramNotificationClient | None = None,
+    log_context: str = "inbox Telegram notification",
+) -> bool:
+    """Send pre-rendered notification text to the admin Telegram chat."""
+    if not is_inbox_notification_configured(settings):
+        return False
+
+    owns_client = client is None
+    bot: Bot | None = None
+    if client is None:
+        if settings.inbox_notify_telegram_bot_token is None:
+            return False
+        bot = create_telegram_bot(
+            settings.inbox_notify_telegram_bot_token,
+            settings,
+            request_timeout=settings.inbox_notify_request_timeout,
+        )
+        client = bot
+
+    try:
+        await client.send_message(
+            chat_id=settings.inbox_notify_telegram_chat_id or "",
+            text=text,
+            disable_web_page_preview=True,
+        )
+        return True
+    except Exception:
+        logger.exception("Failed to send %s", log_context)
+        return False
+    finally:
+        if owns_client and bot is not None:
+            await bot.session.close()
+
+
 async def notify_admin_about_inbound_message(
     session: AsyncSession,
     *,
@@ -37,28 +75,35 @@ async def notify_admin_about_inbound_message(
     if message.lead_id is None:
         return False
 
-    owns_client = client is None
-    bot: Bot | None = None
-    if client is None:
-        if settings.inbox_notify_telegram_bot_token is None:
-            return False
-        bot = create_telegram_bot(settings.inbox_notify_telegram_bot_token, settings)
-        client = bot
+    text = await build_admin_notification_text(session, settings=settings, message=message)
+    return await send_admin_notification_text(
+        settings=settings,
+        text=text,
+        client=client,
+        log_context="inbox Telegram notification",
+    )
 
-    try:
-        text = await build_admin_notification_text(session, settings=settings, message=message)
-        await client.send_message(
-            chat_id=settings.inbox_notify_telegram_chat_id or "",
-            text=text,
-            disable_web_page_preview=True,
-        )
-        return True
-    except Exception:
-        logger.exception("Failed to send inbox Telegram notification")
-        return False
-    finally:
-        if owns_client and bot is not None:
-            await bot.session.close()
+
+def build_unbound_notification_text(
+    *,
+    channel: str,
+    external_user_id: str,
+    body: str,
+) -> str:
+    """Format notification text for a message from a user not yet linked to a lead."""
+    return "\n".join(
+        [
+            "Сообщение от непривязанного пользователя",
+            "",
+            f"Канал: {channel_label(channel)}",
+            f"Пользователь: {external_user_id}",
+            "",
+            preview_text(body),
+            "",
+            "Диалог в Inbox не создан: пользователь ещё не привязан к лиду "
+            "(нужно нажать кнопку из join-страницы после заявки).",
+        ]
+    )
 
 
 async def notify_admin_about_unbound_messenger_message(
@@ -72,43 +117,17 @@ async def notify_admin_about_unbound_messenger_message(
     """Сообщение от пользователя, ещё не привязанного к лиду (например, пишет
     в сообщения VK-группы напрямую, до нажатия one-tap кнопки): диалога в
     Inbox у такого пользователя нет, но оператор должен увидеть обращение."""
-    if not is_inbox_notification_configured(settings):
-        return False
-
-    owns_client = client is None
-    bot: Bot | None = None
-    if client is None:
-        if settings.inbox_notify_telegram_bot_token is None:
-            return False
-        bot = create_telegram_bot(settings.inbox_notify_telegram_bot_token, settings)
-        client = bot
-
-    try:
-        text = "\n".join(
-            [
-                "Сообщение от непривязанного пользователя",
-                "",
-                f"Канал: {channel_label(channel)}",
-                f"Пользователь: {external_user_id}",
-                "",
-                preview_text(body),
-                "",
-                "Диалог в Inbox не создан: пользователь ещё не привязан к лиду "
-                "(нужно нажать кнопку из join-страницы после заявки).",
-            ]
-        )
-        await client.send_message(
-            chat_id=settings.inbox_notify_telegram_chat_id or "",
-            text=text,
-            disable_web_page_preview=True,
-        )
-        return True
-    except Exception:
-        logger.exception("Failed to send unbound-user Telegram notification")
-        return False
-    finally:
-        if owns_client and bot is not None:
-            await bot.session.close()
+    text = build_unbound_notification_text(
+        channel=channel,
+        external_user_id=external_user_id,
+        body=body,
+    )
+    return await send_admin_notification_text(
+        settings=settings,
+        text=text,
+        client=client,
+        log_context="unbound-user Telegram notification",
+    )
 
 
 async def build_admin_notification_text(
