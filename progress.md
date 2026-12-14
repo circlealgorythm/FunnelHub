@@ -12,6 +12,12 @@
 
 ## Сессионный журнал подпроекта
 
+### Сессия: 2026-12-14 | Аудит VPS/сервисов, фикс шума pg_isready в health-monitor.py и очистка просроченного funnel_state
+  1. **Комплексный аудит VPS (`85.143.175.148`), 8 контейнеров Docker, сайтов и бэкапов:** проверены ресурсы (`LA 0.00`, RAM `1.8/3.8 GiB`, диск `21%`), периметр UFW (`22/80/443`, `18443` только для `172.16.0.0/12`, `5432/6379` закрыты), `8/8` контейнеров (`restarts=0`, `OOM=false`), `/health` (`200`), Postgres, Redis, `getMe` всех 3 Telegram-ботов (`@vedicschool_aisu_bot`, `@most_cannostei_bot`, `@leadsaisubot`), 3 яруса бэкапов (VPS `03:00` → Reg.ru FTP → Windows Task `17:00`, еженедельный restore-check `OK`) и HTTPS/SSL боевых доменов (`bot.aisukam.ru`, `aisukam.ru`, `candles.aisukam.ru`, `most.aisukam.ru`, `aisukamtarotbot.ru`).
+  2. **Устранение шума `FATAL: role "root" does not exist` в PostgreSQL (`scripts/health-monitor.py`):** в `check()` добавлены `-U <POSTGRES_USER> -d <POSTGRES_DB>` (фоллбэк `funnelhub`) для `pg_isready`, файл выгружен на VPS `/opt/funnelhub/scripts/health-monitor.py` с `LF` (SHA256 `4de30f27...`).
+  3. **Очистка застрявшего ноябрьского `funnel_state`:** запись `b1d553f9-d1f1-49ad-a901-3833a59747c6` (`aisu_consultation` / `telegram`, `next_run_at = 2026-11-06`, без `telegram`-идентичности) переведена в `status = 'paused'` (`next_run_at = NULL`, `paused_reason = missing_messenger_identity_cleanup`), прекращён ежеминутный `WARNING`-спам в `funnelhub-funnel-worker-1`.
+  4. **Верификация (Evidence):** `ruff check scripts/health-monitor.py` (`All checks passed!`), `py_compile` exit 0; на VPS `/usr/bin/python3 /opt/funnelhub/scripts/health-monitor.py` → `Проблем: 0` (exit 0), `docker logs --since 20s funnelhub-postgres-1` → 0 `FATAL`; `UPDATE 1`, `overdue_active_count = 0`.
+
 ### Сессия: 2026-12-11 | Восстановление всех 3 Telegram-ботов через IPv6-шлюз Caddy, защита VK Callback от дублей и мониторинг Telegram API (STD-FUNNEL-011)
   1. **Диагностика всех ботов и сервисов (`85.143.175.148`):** выявлена причина остановки уведомлений `@leadsaisubot` и циклов `Failed to fetch updates` у `@vedicschool_aisu_bot` и `@most_cannostei_bot` с 2026-12-07 — ТСПУ дропал IPv4 TLS к `lingering-forest-a1b9.circlealgorythm.workers.dev`, в то время как IPv6 хоста отвечал `HTTP/2 200`; из-за 90-секундных таймаутов внутри `/webhooks/vk` ретраи VK создали `70` записей из `12` уникальных сообщений.
   2. **Локальный IPv6-шлюз Caddy и Docker Compose:** в `Caddyfile` добавлен внутренний блок `http://:18443` (`remote_ip 127.0.0.0/8 172.16.0.0/12`, UFW rule `from 172.16.0.0/12`), в `docker-compose.prod.yml` для 6 сервисов прописаны `extra_hosts` (`host.docker.internal:host-gateway`) и `TELEGRAM_API_BASE_URL` на `http://host.docker.internal:18443` без изменения хостового `.env`; дополнен `tests/test_caddyfile.py`.
@@ -97,3 +103,5 @@
 - **2026-11-18 03:59** | docs(funnel-hub): progressive disclosure router split (AGENTS.md -> docs/lessons-local.md), progress rotation and v1 archive (STD-033)
 
 - **2026-12-11 16:01** | fix(funnel-hub): restore Telegram bots via Caddy IPv6 proxy, deduplicate VK callbacks, monitor container TG API (STD-FUNNEL-011)
+
+- **2026-12-14 03:21** | ops(funnel-hub): fix pg_isready user in health-monitor and pause stale Nov funnel_state

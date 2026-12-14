@@ -44,6 +44,8 @@ def env_file(path: Path) -> dict[str, str]:
 
 def check(env: dict[str, str]) -> list[str]:
     issues = []
+    pg_user = env.get("POSTGRES_USER") or "funnelhub"
+    pg_db = env.get("POSTGRES_DB") or "funnelhub"
     for name in SERVICES:
         try:
             result = subprocess.run(
@@ -59,7 +61,10 @@ def check(env: dict[str, str]) -> list[str]:
         if not running:
             issues.append(f"Контейнер {name} не работает")
     for label, command in (
-        ("PostgreSQL", ["docker", "exec", "funnelhub-postgres-1", "pg_isready"]),
+        (
+            "PostgreSQL",
+            ["docker", "exec", "funnelhub-postgres-1", "pg_isready", "-U", pg_user, "-d", pg_db],
+        ),
         (
             "Redis",
             [
