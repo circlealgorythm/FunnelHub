@@ -29,6 +29,10 @@ TASK_GETCOURSE_CONSULTATION_SUBMISSION = "getcourse_consultation_submission"
 TASK_LEAD_APPLICATION_NOTIFICATION = "lead_application_notification"
 TASK_LEAD_TAG_NOTIFICATION = "lead_tag_notification"
 CONSULTATION_SUBMISSION_DEDUPE_WINDOW = timedelta(minutes=30)
+GETCOURSE_ENRICHMENT_COOLDOWN = timedelta(seconds=60)
+GETCOURSE_ENRICHMENT_RATE_LIMIT_COOLDOWN = timedelta(minutes=3)
+GETCOURSE_ENRICHMENT_RATE_LIMIT_ERRORS = frozenset({"api_rate_limited", "export_timeout"})
+GETCOURSE_ENRICHMENT_RATE_LIMIT_BACKOFF_SECONDS = (120, 300, 900, 1800)
 
 
 @dataclass(frozen=True)
@@ -206,12 +210,39 @@ async def enqueue_lead_tag_notification(
     )
 
 
+async def _get_getcourse_enrichment_cooldown_until(
+    session: AsyncSession,
+    now: datetime,
+) -> datetime | None:
+    recent = await session.scalar(
+        select(LeadPostSubmitTask)
+        .where(
+            LeadPostSubmitTask.task_type == TASK_GETCOURSE_PROFILE_ENRICHMENT,
+            LeadPostSubmitTask.attempts > 0,
+        )
+        .order_by(LeadPostSubmitTask.updated_at.desc())
+        .limit(1)
+    )
+    if recent is None:
+        return None
+    if recent.status == "processing":
+        return now + GETCOURSE_ENRICHMENT_COOLDOWN
+    cooldown = (
+        GETCOURSE_ENRICHMENT_RATE_LIMIT_COOLDOWN
+        if recent.error in GETCOURSE_ENRICHMENT_RATE_LIMIT_ERRORS
+        else GETCOURSE_ENRICHMENT_COOLDOWN
+    )
+    cooldown_until = recent.updated_at + cooldown
+    return cooldown_until if cooldown_until > now else None
+
+
 async def run_due_lead_post_submit_tasks_once(
     session: AsyncSession,
     *,
     settings: Settings,
     email_client: EmailProviderClient | None,
     limit: int = 25,
+    respect_enrichment_cooldown: bool = True,
 ) -> LeadPostSubmitTaskStats:
     now = datetime.now(UTC)
     tasks = list(
@@ -234,9 +265,27 @@ async def run_due_lead_post_submit_tasks_once(
     if not tasks:
         return LeadPostSubmitTaskStats()
 
+    enrichment_blocked_until: datetime | None = None
+    if respect_enrichment_cooldown and any(
+        task.task_type == TASK_GETCOURSE_PROFILE_ENRICHMENT for task in tasks
+    ):
+        enrichment_blocked_until = await _get_getcourse_enrichment_cooldown_until(session, now)
+
     completed = 0
     failed = 0
     for task in tasks:
+        is_enrichment = task.task_type == TASK_GETCOURSE_PROFILE_ENRICHMENT
+        if (
+            is_enrichment
+            and respect_enrichment_cooldown
+            and enrichment_blocked_until is not None
+            and enrichment_blocked_until > datetime.now(UTC)
+        ):
+            task.not_before = enrichment_blocked_until
+            await session.flush()
+            await session.commit()
+            continue
+
         task.status = "processing"
         task.attempts += 1
         task.error = None
@@ -254,7 +303,11 @@ async def run_due_lead_post_submit_tasks_once(
             task.status = "failed"
             task.error = str(exc)
             if task.attempts < task.max_attempts:
-                task.not_before = datetime.now(UTC) + retry_delay(task.attempts)
+                task.not_before = datetime.now(UTC) + retry_delay(
+                    task.attempts,
+                    task_type=task.task_type,
+                    error=task.error,
+                )
             logger.warning(
                 "Lead post-submit task %s failed for lead %s: %s",
                 task.task_type,
@@ -266,6 +319,14 @@ async def run_due_lead_post_submit_tasks_once(
             task.status = "completed"
             task.processed_at = datetime.now(UTC)
             task.error = None
+        finally:
+            if is_enrichment and respect_enrichment_cooldown:
+                cooldown = (
+                    GETCOURSE_ENRICHMENT_RATE_LIMIT_COOLDOWN
+                    if task.error in GETCOURSE_ENRICHMENT_RATE_LIMIT_ERRORS
+                    else GETCOURSE_ENRICHMENT_COOLDOWN
+                )
+                enrichment_blocked_until = datetime.now(UTC) + cooldown
 
         await session.flush()
         await session.commit()
@@ -335,6 +396,17 @@ async def process_lead_post_submit_task(
     raise ValueError(f"Unsupported lead post-submit task type: {task.task_type}.")
 
 
-def retry_delay(attempts: int) -> timedelta:
+def retry_delay(
+    attempts: int,
+    *,
+    task_type: str | None = None,
+    error: str | None = None,
+) -> timedelta:
+    if (
+        task_type == TASK_GETCOURSE_PROFILE_ENRICHMENT
+        and error in GETCOURSE_ENRICHMENT_RATE_LIMIT_ERRORS
+    ):
+        idx = min(max(attempts - 1, 0), len(GETCOURSE_ENRICHMENT_RATE_LIMIT_BACKOFF_SECONDS) - 1)
+        return timedelta(seconds=GETCOURSE_ENRICHMENT_RATE_LIMIT_BACKOFF_SECONDS[idx])
     seconds = min(30 * (2 ** max(attempts - 1, 0)), 15 * 60)
     return timedelta(seconds=seconds)

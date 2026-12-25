@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from urllib.parse import parse_qs
 
 import httpx
@@ -293,3 +293,216 @@ def test_normalize_getcourse_payload_rejects_negative_id_and_not_found_email() -
     assert normalized["email"] is None
     assert normalized["normalized_email"] is None
     assert normalized["full_name"] is None
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        lambda req: httpx.Response(
+            200,
+            json={
+                "success": False,
+                "error_message": "Уже запущен один экспорт, попробуйте позднее",
+            },
+        ),
+        lambda req: httpx.Response(
+            200,
+            json={"success": False, "error_message": "Слишком много запросов"},
+        ),
+        lambda req: httpx.Response(429, text="Too Many Requests"),
+    ],
+)
+async def test_enrich_lead_returns_api_rate_limited_on_busy_export_and_too_many_requests(
+    prepare_database: None,
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    lead_id = await create_lead_with_email()
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    settings = Settings(
+        GETCOURSE_API_BASE_URL="https://school.example.test",
+        GETCOURSE_API_KEY="api-key",
+        GETCOURSE_API_POLL_ATTEMPTS=1,
+        GETCOURSE_API_POLL_INTERVAL_SECONDS=0,
+    )
+
+    try:
+        async with async_session_maker() as session:
+            result = await enrich_lead_from_getcourse_api(
+                session=session,
+                settings=settings,
+                lead_id=lead_id,
+                http_client=http_client,
+            )
+    finally:
+        await http_client.aclose()
+
+    assert result.attempted is True
+    assert result.updated is False
+    assert result.reason == "api_rate_limited"
+
+
+async def test_enrich_lead_returns_export_timeout_when_poll_exhausted(
+    prepare_database: None,
+) -> None:
+    lead_id = await create_lead_with_email()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/pl/api/account/users"):
+            return httpx.Response(200, json={"success": True, "info": {"export_id": 999}})
+        if request.url.path.endswith("/pl/api/account/exports/999"):
+            return httpx.Response(
+                200,
+                json={"success": False, "error_code": 909, "error_message": "Экспорт еще не готов"},
+            )
+        return httpx.Response(404)
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    settings = Settings(
+        GETCOURSE_API_BASE_URL="https://school.example.test",
+        GETCOURSE_API_KEY="api-key",
+        GETCOURSE_API_POLL_ATTEMPTS=2,
+        GETCOURSE_API_POLL_INTERVAL_SECONDS=0,
+    )
+
+    try:
+        async with async_session_maker() as session:
+            result = await enrich_lead_from_getcourse_api(
+                session=session,
+                settings=settings,
+                lead_id=lead_id,
+                http_client=http_client,
+            )
+    finally:
+        await http_client.aclose()
+
+    assert result.attempted is True
+    assert result.updated is False
+    assert result.reason == "export_timeout"
+
+
+def test_retry_delay_uses_extended_backoff_for_getcourse_rate_limit() -> None:
+    from datetime import timedelta
+
+    from funnelhub.services.lead_post_submit_tasks import (
+        TASK_GETCOURSE_PROFILE_ENRICHMENT,
+        retry_delay,
+    )
+
+    assert [
+        retry_delay(
+            attempt,
+            task_type=TASK_GETCOURSE_PROFILE_ENRICHMENT,
+            error="api_rate_limited",
+        )
+        for attempt in (1, 2, 3, 4, 5)
+    ] == [
+        timedelta(seconds=120),
+        timedelta(seconds=300),
+        timedelta(seconds=900),
+        timedelta(seconds=1800),
+        timedelta(seconds=1800),
+    ]
+    assert retry_delay(
+        2,
+        task_type=TASK_GETCOURSE_PROFILE_ENRICHMENT,
+        error="export_timeout",
+    ) == timedelta(seconds=300)
+    assert [retry_delay(attempt) for attempt in (1, 2, 3, 4)] == [
+        timedelta(seconds=30),
+        timedelta(seconds=60),
+        timedelta(seconds=120),
+        timedelta(seconds=240),
+    ]
+
+
+async def test_run_due_tasks_serializes_getcourse_enrichment_with_cooldown(
+    prepare_database: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from funnelhub.db.models import LeadPostSubmitTask
+    from funnelhub.services import lead_post_submit_tasks
+    from funnelhub.services.getcourse_api import GetCourseProfileEnrichmentResult
+
+    lead_1_id = await create_lead_with_email()
+    async with async_session_maker() as session:
+        lead_2 = Lead(id=uuid.uuid4(), full_name="API Lead 2", raw_getcourse_data={})
+        session.add(lead_2)
+        await session.flush()
+        lead_2_id = lead_2.id
+        now = datetime.now(UTC)
+        task_1 = LeadPostSubmitTask(
+            id=uuid.uuid4(),
+            lead_id=lead_1_id,
+            task_type=lead_post_submit_tasks.TASK_GETCOURSE_PROFILE_ENRICHMENT,
+            status="pending",
+            attempts=0,
+            max_attempts=5,
+            not_before=now,
+            payload={},
+        )
+        task_2 = LeadPostSubmitTask(
+            id=uuid.uuid4(),
+            lead_id=lead_2_id,
+            task_type=lead_post_submit_tasks.TASK_GETCOURSE_PROFILE_ENRICHMENT,
+            status="pending",
+            attempts=0,
+            max_attempts=5,
+            not_before=now,
+            payload={},
+        )
+        session.add_all([task_1, task_2])
+        await session.commit()
+        task_1_id, task_2_id = task_1.id, task_2.id
+
+    called_leads: list[uuid.UUID] = []
+
+    async def fake_enrich(
+        *,
+        session: object,
+        settings: Settings,
+        lead_id: uuid.UUID,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> GetCourseProfileEnrichmentResult:
+        _ = (session, settings, http_client)
+        called_leads.append(lead_id)
+        return GetCourseProfileEnrichmentResult(
+            attempted=True,
+            updated=False,
+            reason="api_rate_limited",
+        )
+
+    monkeypatch.setattr(lead_post_submit_tasks, "enrich_lead_from_getcourse_api", fake_enrich)
+    settings = Settings(
+        GETCOURSE_API_BASE_URL="https://school.example.test",
+        GETCOURSE_API_KEY="api-key",
+    )
+
+    try:
+        async with async_session_maker() as session:
+            before_run = datetime.now(UTC)
+            stats = await lead_post_submit_tasks.run_due_lead_post_submit_tasks_once(
+                session=session,
+                settings=settings,
+                email_client=None,
+            )
+            assert stats.due == 2
+            assert stats.completed == 0
+            assert stats.failed == 1
+            assert called_leads == [lead_1_id]
+
+            refreshed_1 = await session.get(LeadPostSubmitTask, task_1_id)
+            refreshed_2 = await session.get(LeadPostSubmitTask, task_2_id)
+            assert refreshed_1 is not None
+            assert refreshed_2 is not None
+            assert refreshed_1.status == "failed"
+            assert refreshed_1.attempts == 1
+            assert refreshed_1.error == "api_rate_limited"
+            assert refreshed_2.status == "pending"
+            assert refreshed_2.attempts == 0
+            assert refreshed_2.not_before > before_run
+    finally:
+        async with async_session_maker() as session:
+            await session.execute(delete(Lead).where(Lead.id == lead_2_id))
+            await session.commit()

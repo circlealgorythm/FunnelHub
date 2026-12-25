@@ -58,7 +58,7 @@
    - В колонке КАНАЛ выводить только реализованные каналы (`has_telegram`/`has_vk` без фильтра `is_subscribed`) или честный текст «нет подписок» (`STD-UI-001`).
 5. **Воронки, GetCourse и массовые импорты/слияния БД:**
    - `/join/getcourse` работает с `require_secret=False` для браузера; воркер сабмита GC использует `follow_redirects=False` (`STD-FUNNEL-005`). Ссылка для TG из CRM идёт через транзитный `/join/{token}/tg` + fallback по телефону в ботах (`STD-FUNNEL-010`).
-   - Таймаут опроса экспорта GetCourse ≥ 60с (`30 × 2с`), запрет параллельных запросов экспорта без паузы (`STD-027`).
+   - Таймаут опроса экспорта GetCourse ≥ 60с (`30 × 2с`), запрет параллельных запросов экспорта без паузы (`STD-027`); сериализация `getcourse_profile_enrichment` (`60с`/`3м` cooldown без сжигания `attempts`), разделение `api_rate_limited`/`export_timeout` и backoff `2→5→15→30м` (`STD-FUNNEL-012`).
    - `PERMANENT_DELIVERY_ERROR_MARKERS` держать префиксами без хвостовой точки (`STD-FUNNEL-009`).
    - Слияние/импорт лидов: приоритет `gc_id → vk → phone (10 digits) → email` (`STD-DATA-003`, `STD-DATA-007`), `dry-run` (`BEGIN…ROLLBACK`) + `pg_dump` до `COMMIT`, guard-ы от гонки с вебхуками и явный `gen_random_uuid()` для `lead_tags.id` (`STD-DATA-004`, `STD-DATA-006`), чужие VK-ID только `is_subscribed=false` (`STD-DATA-005`).
 6. **Диагностика:** в `funnelhub-app-1` нет access-логов uvicorn — трафик проверять по БД и HTTP-зондам (`STD-FUNNEL-008`); внешние уведомления через Cloudflare Worker требуют явный User-Agent (`STD-OPS-011`).

@@ -12,6 +12,13 @@
 
 ## Сессионный журнал подпроекта
 
+### Сессия: 2026-12-26 | Аудит и обслуживание VPS, apt upgrade, unattended-upgrades, ребут и сериализация экспортов GetCourse (STD-FUNNEL-012)
+  1. **Комплексный аудит VPS (`85.143.175.148`) и диагностика `api_failed` в `getcourse_profile_enrichment`:** проверены ресурсы, 8/8 контейнеров, Caddy/SSL, UFW/fail2ban, PostgreSQL/Redis и бэкапы (ежедневный GPG + FTP + weekly restore-check `OK`). Выявлена причина `106 failed` в `lead_post_submit_tasks`: `98`× `Слишком много запросов` и `78`× `Уже запущен один экспорт, попробуйте позднее` за 336 ч.
+  2. **Безопасная очистка диска без затрагивания томов (`SOP-OPS-003`):** удалены Docker Build Cache (`502.9 МБ`), 6 старых неиспользуемых образов (`494.8 МБ`) и архивные логи `journald` (`201.6 МБ`), установлен лимит `SystemMaxUse=100M` в `/etc/systemd/journald.conf.d/size-limit.conf`. Диск `/`: `8.0G (22%)` → `7.0G (19%)` → `7.3G (20%, свободно 31G)` после обновлений.
+  3. **Обновление ОС, `unattended-upgrades` и плановый ребут VPS:** выполнен `apt-get upgrade` (145 пакетов, включая `docker-ce 5:29.10.2`, `openssh-server`, `systemd`, `libc6`, `dbus`), установлен и включён `unattended-upgrades` (`Automatic-Reboot "false"`, `Remove-Unused-Dependencies "true"`), выполнен мягкий ребут VPS — флаг `/var/run/reboot-required` снят, все службы и 8/8 контейнеров поднялись.
+  4. **Сериализация экспортов и расширенный backoff GetCourse (`STD-FUNNEL-012`):** в `getcourse_api.py` выделены `GetCourseExportRateLimitError` (`api_rate_limited`, включая HTTP `429` только в экспорте) и `GetCourseExportTimeoutError` (`export_timeout`); в `lead_post_submit_tasks.py` добавлены `_get_getcourse_enrichment_cooldown_until` (`60 с` / `3 мин` без сжигания `attempts`) и backoff `120 → 300 → 900 → 1800 с`; добавлены 4 теста в `tests/test_getcourse_api.py`.
+  5. **Верификация и боевой деплой (Evidence):** `verify.ps1 -Subproject funnel-hub` (`ruff` OK, `mypy` 54 файла OK, `23 passed`; `[DEEP]` пропущен — локальный Docker Desktop выключен), `pytest tests/test_getcourse_api.py` (`9 passed`, 6 DB-тестов требуют локальный `fh-test-pg`), smoke-проверка 4 веток `GetCourseExportClient` OK; `deploy_files.py` exit `0`, 8/8 контейнеров `Up`, `/health` → `200`, `/inbox/` → `200`, боты `@vedicschool_aisu_bot` и `@most_cannostei_bot` на `Start polling` без ошибок.
+
 ### Сессия: 2026-12-14 | Аудит VPS/сервисов, фикс шума pg_isready в health-monitor.py и очистка просроченного funnel_state
   1. **Комплексный аудит VPS (`85.143.175.148`), 8 контейнеров Docker, сайтов и бэкапов:** проверены ресурсы (`LA 0.00`, RAM `1.8/3.8 GiB`, диск `21%`), периметр UFW (`22/80/443`, `18443` только для `172.16.0.0/12`, `5432/6379` закрыты), `8/8` контейнеров (`restarts=0`, `OOM=false`), `/health` (`200`), Postgres, Redis, `getMe` всех 3 Telegram-ботов (`@vedicschool_aisu_bot`, `@most_cannostei_bot`, `@leadsaisubot`), 3 яруса бэкапов (VPS `03:00` → Reg.ru FTP → Windows Task `17:00`, еженедельный restore-check `OK`) и HTTPS/SSL боевых доменов (`bot.aisukam.ru`, `aisukam.ru`, `candles.aisukam.ru`, `most.aisukam.ru`, `aisukamtarotbot.ru`).
   2. **Устранение шума `FATAL: role "root" does not exist` в PostgreSQL (`scripts/health-monitor.py`):** в `check()` добавлены `-U <POSTGRES_USER> -d <POSTGRES_DB>` (фоллбэк `funnelhub`) для `pg_isready`, файл выгружен на VPS `/opt/funnelhub/scripts/health-monitor.py` с `LF` (SHA256 `4de30f27...`).
@@ -105,3 +112,5 @@
 - **2026-12-11 16:01** | fix(funnel-hub): restore Telegram bots via Caddy IPv6 proxy, deduplicate VK callbacks, monitor container TG API (STD-FUNNEL-011)
 
 - **2026-12-14 03:21** | ops(funnel-hub): fix pg_isready user in health-monitor and pause stale Nov funnel_state
+
+- **2026-12-26 02:56** | fix(funnel-hub): serialize getcourse profile enrichment exports with cooldown and rate-limit backoff

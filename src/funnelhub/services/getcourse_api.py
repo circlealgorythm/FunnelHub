@@ -26,6 +26,27 @@ AISU_CONSULTATION_FORM_URL = "https://school.aisukam.ru/pl/lite/block-public/pro
 AISU_CONSULTATION_FORM_HELPER_ID = "131449469ffa9c60a761"
 
 
+GETCOURSE_EXPORT_RATE_LIMIT_MARKERS = (
+    "слишком много запросов",
+    "уже запущен один экспорт",
+    "too many requests",
+    "already running",
+)
+
+
+class GetCourseExportRateLimitError(RuntimeError):
+    """Raised when GetCourse Export API rejects a request due to rate limit or active export."""
+
+
+class GetCourseExportTimeoutError(RuntimeError):
+    """Raised when GetCourse Export API does not finish export within poll attempts."""
+
+
+def _is_getcourse_rate_limit_message(message: str) -> bool:
+    normalized = message.casefold()
+    return any(marker in normalized for marker in GETCOURSE_EXPORT_RATE_LIMIT_MARKERS)
+
+
 @dataclass(frozen=True)
 class GetCourseProfileEnrichmentResult:
     attempted: bool
@@ -65,6 +86,20 @@ async def enrich_lead_from_getcourse_api(
     client = GetCourseExportClient(settings=settings, http_client=http_client)
     try:
         profile = await client.fetch_user_profile(filter_params)
+    except GetCourseExportRateLimitError as exc:
+        logger.warning("GetCourse profile enrichment rate-limited: %s", exc)
+        return GetCourseProfileEnrichmentResult(
+            attempted=True,
+            updated=False,
+            reason="api_rate_limited",
+        )
+    except GetCourseExportTimeoutError as exc:
+        logger.warning("GetCourse profile enrichment export timed out: %s", exc)
+        return GetCourseProfileEnrichmentResult(
+            attempted=True,
+            updated=False,
+            reason="export_timeout",
+        )
     except Exception as exc:
         logger.warning("GetCourse profile enrichment failed: %s", exc)
         return GetCourseProfileEnrichmentResult(
@@ -161,7 +196,10 @@ class GetCourseExportClient:
             params=filter_params,
         )
         if payload.get("success") is not True:
-            raise RuntimeError(str(payload.get("error_message") or "users export failed"))
+            message = str(payload.get("error_message") or "users export failed")
+            if _is_getcourse_rate_limit_message(message):
+                raise GetCourseExportRateLimitError(message)
+            raise RuntimeError(message)
 
         info = payload.get("info")
         export_id = info.get("export_id") if isinstance(info, dict) else None
@@ -179,8 +217,13 @@ class GetCourseExportClient:
                 return payload
             error_code = payload.get("error_code")
             if error_code != 909:
-                raise RuntimeError(str(payload.get("error_message") or "export failed"))
-        return None
+                message = str(payload.get("error_message") or "export failed")
+                if _is_getcourse_rate_limit_message(message):
+                    raise GetCourseExportRateLimitError(message)
+                raise RuntimeError(message)
+        raise GetCourseExportTimeoutError(
+            f"GetCourse export {export_id} was not ready after {self._poll_attempts} attempts."
+        )
 
     async def _get_json(self, url: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         request_params = {"key": self._api_key, **(params or {})}
@@ -194,6 +237,8 @@ class GetCourseExportClient:
                     response = await client.get(url, params=request_params)
         finally:
             httpx_logger.setLevel(previous_httpx_level)
+        if response.status_code == 429:
+            raise GetCourseExportRateLimitError("HTTP 429 Too Many Requests")
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):
