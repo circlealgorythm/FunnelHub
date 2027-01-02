@@ -198,6 +198,18 @@ class Settings(BaseSettings):
     yandex_metrika_counter_id: str | None = Field(
         default=None, validation_alias="YANDEX_METRIKA_COUNTER_ID"
     )
+    google_sheets_leads_webhook_url: str | None = Field(
+        default=None, validation_alias="GOOGLE_SHEETS_LEADS_WEBHOOK_URL"
+    )
+    google_sheets_leads_webhook_secret: str | None = Field(
+        default=None, validation_alias="GOOGLE_SHEETS_LEADS_WEBHOOK_SECRET"
+    )
+    google_sheets_leads_sheet_name: str = Field(
+        default="Лиды", validation_alias="GOOGLE_SHEETS_LEADS_SHEET_NAME"
+    )
+    google_sheets_leads_timeout_seconds: float = Field(
+        default=20.0, validation_alias="GOOGLE_SHEETS_LEADS_TIMEOUT_SECONDS"
+    )
 
 
     @field_validator("autopost_vk_owner_id", mode="before")

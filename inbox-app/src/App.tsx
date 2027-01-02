@@ -333,6 +333,8 @@ type FollowupRecipientPreview = {
   by_channel: Record<string, number>;
 };
 
+type LeadQualityStatus = "target" | "spam";
+
 type DatabaseLead = {
   id: string;
   getcourse_user_id: number | null;
@@ -353,6 +355,7 @@ type DatabaseLead = {
   has_vk?: boolean;
   conversations_count: number;
   messages_count: number;
+  quality_status?: LeadQualityStatus | null;
 };
 
 type DatabaseLeadList = {
@@ -578,6 +581,7 @@ export function App() {
   const [databaseImportState, setDatabaseImportState] = useState<LoadState>("idle");
   const [databaseImportSummary, setDatabaseImportSummary] =
     useState<DatabaseImportSummary | null>(null);
+  const [updatingQualityLeadIds, setUpdatingQualityLeadIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
 
   const checkAuth = useCallback(async () => {
@@ -1040,6 +1044,94 @@ export function App() {
     await loadDatabaseLeads();
   }
 
+  async function updateLeadQualityStatus(
+    leadId: string,
+    qualityStatus: LeadQualityStatus | null
+  ) {
+    const previousListStatus =
+      databaseList?.items.find((item) => item.id === leadId)?.quality_status ?? null;
+    const previousDetailStatus =
+      selectedLeadDetail?.lead.id === leadId
+        ? (selectedLeadDetail.lead.quality_status ?? null)
+        : null;
+
+    setError(null);
+    setUpdatingQualityLeadIds((current) => ({ ...current, [leadId]: true }));
+    setDatabaseList((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.map((item) =>
+              item.id === leadId ? { ...item, quality_status: qualityStatus } : item
+            ),
+          }
+        : current
+    );
+    setSelectedLeadDetail((current) =>
+      current && current.lead.id === leadId
+        ? { ...current, lead: { ...current.lead, quality_status: qualityStatus } }
+        : current
+    );
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/inbox/database/leads/${leadId}/quality-status`,
+        {
+          method: "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quality_status: qualityStatus }),
+        }
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(payload?.detail || `Ошибка сохранения статуса: ${response.status}`);
+      }
+      const payload = (await response.json()) as {
+        lead_id: string;
+        quality_status: LeadQualityStatus | null;
+      };
+      setDatabaseList((current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.map((item) =>
+                item.id === leadId ? { ...item, quality_status: payload.quality_status } : item
+              ),
+            }
+          : current
+      );
+      setSelectedLeadDetail((current) =>
+        current && current.lead.id === leadId
+          ? { ...current, lead: { ...current.lead, quality_status: payload.quality_status } }
+          : current
+      );
+    } catch (caught) {
+      setDatabaseList((current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.map((item) =>
+                item.id === leadId ? { ...item, quality_status: previousListStatus } : item
+              ),
+            }
+          : current
+      );
+      setSelectedLeadDetail((current) =>
+        current && current.lead.id === leadId
+          ? { ...current, lead: { ...current.lead, quality_status: previousDetailStatus } }
+          : current
+      );
+      setError(formatError(caught));
+    } finally {
+      setUpdatingQualityLeadIds((current) => {
+        const next = { ...current };
+        delete next[leadId];
+        return next;
+      });
+    }
+  }
+
   async function deleteDatabaseLead(leadId: string) {
     setError(null);
     try {
@@ -1140,6 +1232,7 @@ export function App() {
           }}
           onRefresh={() => void loadDatabaseLeads()}
           onSaveLeadVkId={(leadId, vkId) => saveLeadVkId(leadId, vkId)}
+          onUpdateLeadQualityStatus={(leadId, status) => void updateLeadQualityStatus(leadId, status)}
           onOpenLeadInInbox={openLeadInInbox}
           onDeleteLead={deleteDatabaseLead}
           onSearch={(event) => void submitDatabaseSearch(event)}
@@ -1147,6 +1240,7 @@ export function App() {
           onSwitchView={switchView}
           selectedLeadDetail={selectedLeadDetail}
           selectedLeadId={selectedLeadId}
+          updatingQualityLeadIds={updatingQualityLeadIds}
         />
         {showExportModal ? (
           <ExportDatabaseModal
@@ -1951,12 +2045,14 @@ function DatabaseWorkspace({
   onSegmentChange,
   onRefresh,
   onSaveLeadVkId,
+  onUpdateLeadQualityStatus,
   onOpenLeadInInbox,
   onSearch,
   onSelectLead,
   onSwitchView,
   selectedLeadDetail,
   selectedLeadId,
+  updatingQualityLeadIds,
   onDeleteLead,
 }: {
   adminName: string | null;
@@ -1978,12 +2074,14 @@ function DatabaseWorkspace({
   onSegmentChange: (segment: DatabaseSegment) => void;
   onRefresh: () => void;
   onSaveLeadVkId: (leadId: string, vkId: string) => Promise<void>;
+  onUpdateLeadQualityStatus: (leadId: string, status: LeadQualityStatus | null) => void;
   onOpenLeadInInbox: (leadId: string) => void;
   onSearch: (event: FormEvent<HTMLFormElement>) => void;
   onSelectLead: (leadId: string) => void;
   onSwitchView: (view: AppView) => void;
   selectedLeadDetail: DatabaseLeadDetail | null;
   selectedLeadId: string | null;
+  updatingQualityLeadIds: Record<string, boolean>;
   onDeleteLead: (leadId: string) => Promise<void>;
 }) {
   const leads = databaseList?.items ?? [];
@@ -2115,17 +2213,18 @@ function DatabaseWorkspace({
                   <th>Контакт</th>
                   <th>Канал</th>
                   <th>Активность</th>
+                  <th>Таргет / Спам</th>
                 </tr>
               </thead>
               <tbody>
                 {databaseState === "loading" ? (
                   <tr>
-                    <td colSpan={4}>Загружаем базу...</td>
+                    <td colSpan={5}>Загружаем базу...</td>
                   </tr>
                 ) : null}
                 {databaseState !== "loading" && leads.length === 0 ? (
                   <tr>
-                    <td colSpan={4}>Нет лидов по этому поиску.</td>
+                    <td colSpan={5}>Нет лидов по этому поиску.</td>
                   </tr>
                 ) : null}
                 {leads.map((lead) => (
@@ -2158,6 +2257,13 @@ function DatabaseWorkspace({
                       <span>{lead.conversations_count} диалогов</span>
                       <span>{lead.messages_count} сообщений</span>
                     </td>
+                    <td onClick={(event) => event.stopPropagation()}>
+                      <LeadQualitySelect
+                        disabled={Boolean(updatingQualityLeadIds[lead.id])}
+                        onChange={(status) => onUpdateLeadQualityStatus(lead.id, status)}
+                        value={lead.quality_status ?? null}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -2172,7 +2278,11 @@ function DatabaseWorkspace({
             <LeadDatabaseDetail
               databaseSegment={databaseSegment}
               detail={selectedLeadDetail}
+              isUpdatingQuality={Boolean(updatingQualityLeadIds[selectedLeadDetail.lead.id])}
               onSaveVkId={onSaveLeadVkId}
+              onUpdateQualityStatus={(status) =>
+                onUpdateLeadQualityStatus(selectedLeadDetail.lead.id, status)
+              }
               onDeleteLead={onDeleteLead}
               onOpenInbox={onOpenLeadInInbox}
             />
@@ -2189,16 +2299,50 @@ function DatabaseWorkspace({
   );
 }
 
+function LeadQualitySelect({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: LeadQualityStatus | null;
+  disabled?: boolean;
+  onChange: (status: LeadQualityStatus | null) => void;
+}) {
+  const toneClass =
+    value === "target" ? "is-target" : value === "spam" ? "is-spam" : "is-empty";
+  return (
+    <select
+      aria-label="Статус лида Таргет или Спам"
+      className={`quality-select ${toneClass}`}
+      disabled={disabled}
+      onChange={(event) => {
+        const nextValue = event.target.value;
+        onChange(nextValue === "target" || nextValue === "spam" ? nextValue : null);
+      }}
+      onClick={(event) => event.stopPropagation()}
+      value={value ?? ""}
+    >
+      <option value="">—</option>
+      <option value="target">Таргет</option>
+      <option value="spam">Спам</option>
+    </select>
+  );
+}
+
 function LeadDatabaseDetail({
   databaseSegment,
   detail,
+  isUpdatingQuality,
   onSaveVkId,
+  onUpdateQualityStatus,
   onDeleteLead,
   onOpenInbox,
 }: {
   databaseSegment: DatabaseSegment;
   detail: DatabaseLeadDetail;
+  isUpdatingQuality: boolean;
   onSaveVkId: (leadId: string, vkId: string) => Promise<void>;
+  onUpdateQualityStatus: (status: LeadQualityStatus | null) => void;
   onDeleteLead: (leadId: string) => Promise<void>;
   onOpenInbox: (leadId: string) => void;
 }) {
@@ -2270,6 +2414,11 @@ function LeadDatabaseDetail({
           </div>
         ) : null}
         <div className="lead-detail-actions">
+          <LeadQualitySelect
+            disabled={isUpdatingQuality}
+            onChange={onUpdateQualityStatus}
+            value={detail.lead.quality_status ?? null}
+          />
           <button className="soft-button" onClick={() => onOpenInbox(detail.lead.id)} type="button">
             <MessageCircle aria-hidden="true" size={16} />
             <span>Написать в Inbox</span>

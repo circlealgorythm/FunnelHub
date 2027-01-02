@@ -17,10 +17,12 @@ from funnelhub.services.getcourse_api import (
     enrich_lead_from_getcourse_api,
 )
 from funnelhub.services.getcourse_webhook import normalize_email, normalize_phone
+from funnelhub.services.google_sheets_sync import sync_lead_quality_status_to_google_sheets
 from funnelhub.services.lead_notifications import (
     send_lead_application_notification,
     send_lead_tag_notification,
 )
+from funnelhub.services.lead_tags import LeadQualityStatus
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,7 @@ TASK_GETCOURSE_PROFILE_ENRICHMENT = "getcourse_profile_enrichment"
 TASK_GETCOURSE_CONSULTATION_SUBMISSION = "getcourse_consultation_submission"
 TASK_LEAD_APPLICATION_NOTIFICATION = "lead_application_notification"
 TASK_LEAD_TAG_NOTIFICATION = "lead_tag_notification"
+TASK_GOOGLE_SHEETS_LEAD_STATUS_SYNC = "google_sheets_lead_status_sync"
 CONSULTATION_SUBMISSION_DEDUPE_WINDOW = timedelta(minutes=30)
 GETCOURSE_ENRICHMENT_COOLDOWN = timedelta(seconds=60)
 GETCOURSE_ENRICHMENT_RATE_LIMIT_COOLDOWN = timedelta(minutes=3)
@@ -158,6 +161,7 @@ async def enqueue_lead_post_submit_task(
     payload: dict[str, Any] | None = None,
     dedupe_key: str | None = None,
     max_attempts: int = 5,
+    allow_requeue_completed: bool = False,
 ) -> LeadPostSubmitTask:
     now = datetime.now(UTC)
     if dedupe_key is not None:
@@ -165,12 +169,13 @@ async def enqueue_lead_post_submit_task(
             select(LeadPostSubmitTask).where(LeadPostSubmitTask.dedupe_key == dedupe_key)
         )
         if existing is not None:
-            if existing.status != "completed":
+            if existing.status != "completed" or allow_requeue_completed:
                 existing.status = "pending"
                 existing.not_before = now
                 existing.error = None
                 existing.attempts = 0
-                existing.payload = payload or existing.payload or {}
+                existing.processed_at = None
+                existing.payload = payload if payload is not None else (existing.payload or {})
                 existing.max_attempts = max(existing.max_attempts, max_attempts)
                 await session.flush()
             return existing
@@ -208,6 +213,27 @@ async def enqueue_lead_tag_notification(
         dedupe_key=f"{TASK_LEAD_TAG_NOTIFICATION}:{lead_id}:{tag}",
         max_attempts=3,
     )
+
+
+async def enqueue_google_sheets_lead_status_sync(
+    *,
+    session: AsyncSession,
+    settings: Settings,
+    lead_id: uuid.UUID,
+    quality_status: LeadQualityStatus | None,
+) -> bool:
+    if not (settings.google_sheets_leads_webhook_url or "").strip():
+        return False
+    await enqueue_lead_post_submit_task(
+        session=session,
+        lead_id=lead_id,
+        task_type=TASK_GOOGLE_SHEETS_LEAD_STATUS_SYNC,
+        payload={"quality_status": quality_status},
+        dedupe_key=f"{TASK_GOOGLE_SHEETS_LEAD_STATUS_SYNC}:{lead_id}",
+        max_attempts=5,
+        allow_requeue_completed=True,
+    )
+    return True
 
 
 async def _get_getcourse_enrichment_cooldown_until(
@@ -390,6 +416,21 @@ async def process_lead_post_submit_task(
             tag=tag,
             source=str(task.payload.get("source") or "post_submit_task"),
             client=email_client,
+        )
+        return
+
+    if task.task_type == TASK_GOOGLE_SHEETS_LEAD_STATUS_SYNC:
+        raw_status = task.payload.get("quality_status")
+        if raw_status is not None and raw_status not in ("target", "spam"):
+            raise ValueError(
+                f"Invalid quality_status for Google Sheets sync: {raw_status!r}"
+            )
+        quality_status: LeadQualityStatus | None = raw_status
+        await sync_lead_quality_status_to_google_sheets(
+            session=session,
+            settings=settings,
+            lead_id=task.lead_id,
+            quality_status=quality_status,
         )
         return
 

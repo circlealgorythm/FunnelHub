@@ -60,6 +60,8 @@ from funnelhub.services.inbox_database import (
     upsert_database_lead_vk_id,
 )
 from funnelhub.services.landing_applications import MOST_TSENNOSTEY_SOURCE
+from funnelhub.services.lead_post_submit_tasks import enqueue_google_sheets_lead_status_sync
+from funnelhub.services.lead_tags import LeadQualityStatus, set_lead_quality_status
 from funnelhub.services.telegram_messaging import TelegramMessageClient, create_telegram_bot
 from funnelhub.services.vk_messaging import HttpVkMessageClient, VkMessageClient
 
@@ -155,6 +157,7 @@ class DatabaseLeadResponse(BaseModel):
     messages_count: int
     has_telegram: bool = False
     has_vk: bool = False
+    quality_status: LeadQualityStatus | None = None
 
 
 class DatabaseLeadListResponse(BaseModel):
@@ -223,6 +226,16 @@ class DatabaseImportBatchDetailResponse(BaseModel):
 
 class DatabaseLeadVkIdRequest(BaseModel):
     vk_id: str = Field(min_length=1, max_length=32)
+
+
+class DatabaseLeadQualityStatusRequest(BaseModel):
+    quality_status: LeadQualityStatus | None = None
+
+
+class DatabaseLeadQualityStatusResponse(BaseModel):
+    lead_id: uuid.UUID
+    quality_status: LeadQualityStatus | None = None
+    sheets_sync_enqueued: bool = False
 
 
 class ExportColumnOption(BaseModel):
@@ -841,6 +854,41 @@ async def put_database_lead_vk_id(
     )
 
 
+@router.patch(
+    "/database/leads/{lead_id}/quality-status",
+    response_model=DatabaseLeadQualityStatusResponse,
+)
+async def patch_database_lead_quality_status(
+    lead_id: uuid.UUID,
+    request: DatabaseLeadQualityStatusRequest,
+    session: SessionDep,
+    settings: SettingsDep,
+) -> DatabaseLeadQualityStatusResponse:
+    try:
+        saved_status = await set_lead_quality_status(
+            session,
+            lead_id=lead_id,
+            quality_status=request.quality_status,
+            source="admin_ui",
+        )
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    enqueued = await enqueue_google_sheets_lead_status_sync(
+        session=session,
+        settings=settings,
+        lead_id=lead_id,
+        quality_status=saved_status,
+    )
+    await session.commit()
+    return DatabaseLeadQualityStatusResponse(
+        lead_id=lead_id,
+        quality_status=saved_status,
+        sheets_sync_enqueued=enqueued,
+    )
+
+
 @router.delete("/database/leads/{lead_id}")
 async def delete_database_lead_endpoint(
     lead_id: uuid.UUID,
@@ -931,6 +979,7 @@ def database_lead_response(lead: DatabaseLeadSummary) -> DatabaseLeadResponse:
         has_vk=lead.has_vk,
         conversations_count=lead.conversations_count,
         messages_count=lead.messages_count,
+        quality_status=lead.quality_status,
     )
 
 

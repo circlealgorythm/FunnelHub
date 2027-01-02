@@ -26,6 +26,7 @@ from funnelhub.db.models import (
     LeadCustomField,
     LeadExternalId,
     LeadPostSubmitTask,
+    LeadTag,
     LeadUtm,
     Message,
     MessengerIdentity,
@@ -36,6 +37,12 @@ from funnelhub.services.getcourse_webhook import (
     human_custom_field_label,
     ingest_getcourse_webhook,
     normalize_bool,
+)
+from funnelhub.services.lead_tags import (
+    QUALITY_TAG_SPAM,
+    QUALITY_TAG_TARGET,
+    LeadQualityStatus,
+    normalize_quality_tag,
 )
 
 CSV_EXPORT_COLUMNS = [
@@ -149,6 +156,7 @@ class DatabaseLeadSummary:
     has_vk: bool = False
     article_title: str | None = None
     article_url: str | None = None
+    quality_status: LeadQualityStatus | None = None
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1092,17 @@ def build_lead_summary_query() -> Select[tuple[Any, ...]]:
         .limit(1)
         .scalar_subquery()
     )
+    quality_tag = (
+        select(LeadTag.tag)
+        .where(
+            LeadTag.lead_id == Lead.id,
+            func.lower(LeadTag.tag).in_([QUALITY_TAG_TARGET, QUALITY_TAG_SPAM]),
+        )
+        .order_by(LeadTag.updated_at.desc(), LeadTag.created_at.desc())
+        .limit(1)
+        .correlate(Lead)
+        .scalar_subquery()
+    )
     return select(
         Lead.id,
         Lead.getcourse_user_id,
@@ -1106,6 +1125,7 @@ def build_lead_summary_query() -> Select[tuple[Any, ...]]:
         messages_count.label("messages_count"),
         article_title.label("article_title"),
         article_url.label("article_url"),
+        quality_tag.label("quality_tag"),
     )
 
 
@@ -1268,6 +1288,7 @@ def row_to_lead_summary(row: Any) -> DatabaseLeadSummary:
         has_vk=bool(row.has_vk),
         conversations_count=int(row.conversations_count or 0),
         messages_count=int(row.messages_count or 0),
+        quality_status=normalize_quality_tag(getattr(row, "quality_tag", None)),
     )
 
 
